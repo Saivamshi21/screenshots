@@ -1,0 +1,227 @@
+// ==UserScript==
+// @name         Screenshot + Excel Downloader (Daily + Auto Username)
+// @namespace    http://tampermonkey.net/
+// @version      1.9
+// @description  Take screenshots and download daily Excel (CSV) with strict Username-line scraping
+// @match        https://gamma.console.harmony.a2z.com/bc-rag-simulator/v6_4_3
+// @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
+// @grant        GM_download
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    const STORE_KEY = '__tm_screenshot_rows';
+    const USER_KEY = '__tm_username';
+    const DATE_KEY = '__tm_current_date';
+
+    /* ---------- helpers ---------- */
+
+    function getTodayKey() {
+        const d = new Date();
+        return (
+            d.getFullYear() + '-' +
+            String(d.getMonth() + 1).padStart(2, '0') + '-' +
+            String(d.getDate()).padStart(2, '0')
+        );
+    }
+
+    function getNowParts() {
+        const d = new Date();
+
+        const date =
+            String(d.getMonth() + 1).padStart(2, '0') + '/' +
+            String(d.getDate()).padStart(2, '0') + '/' +
+            d.getFullYear();
+
+        const time =
+            String(d.getHours()).padStart(2, '0') + ':' +
+            String(d.getMinutes()).padStart(2, '0') + ':' +
+            String(d.getSeconds()).padStart(2, '0');
+
+        return { date, time };
+    }
+
+    function sanitize(text) {
+        return text.replace(/[^a-z0-9_-]/gi, '_');
+    }
+
+    /* ---------- daily reset ---------- */
+
+    function ensureTodayData() {
+        const today = getTodayKey();
+        const savedDate = localStorage.getItem(DATE_KEY);
+
+        if (savedDate !== today) {
+            localStorage.setItem(DATE_KEY, today);
+            localStorage.setItem(STORE_KEY, JSON.stringify([]));
+        }
+    }
+
+    function getRows() {
+        ensureTodayData();
+        return JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+    }
+
+    function saveRows(rows) {
+        ensureTodayData();
+        localStorage.setItem(STORE_KEY, JSON.stringify(rows));
+    }
+
+    /* ---------- STRICT username scraper ---------- */
+
+    function scrapeUsername() {
+        // Only scrape from an explicit "Username:" line
+        const elements = document.querySelectorAll('label, span, div, p');
+
+        for (const el of elements) {
+            const text = el.textContent || '';
+
+            if (/Username\s*:/i.test(text)) {
+                const match = text.match(/Username\s*:\s*([a-zA-Z0-9._-]+)/i);
+                if (match && match[1]) {
+                    return match[1].trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    /* ---------- username resolution ---------- */
+
+    function getUsername() {
+        const scrapedUser = scrapeUsername();
+        if (scrapedUser) {
+            localStorage.setItem(USER_KEY, scrapedUser);
+            console.log('Username auto-scraped:', scrapedUser);
+            return scrapedUser;
+        }
+
+        const storedUser = localStorage.getItem(USER_KEY);
+        if (storedUser) {
+            return storedUser;
+        }
+
+        return 'user';
+    }
+
+    setTimeout(() => {
+        getUsername();
+        ensureTodayData();
+    }, 1000);
+
+    /* ---------- screenshot ---------- */
+
+    async function takeScreenshot() {
+        panel.style.display = 'none';
+
+        try {
+            const canvas = await 'html2canvas'(document.documentElement, {
+                scale: window.devicePixelRatio,
+                useCORS: true
+            });
+
+            canvas.toBlob(blob => {
+                const { date, time } = getNowParts();
+                const username = getUsername();
+                const safeUser = sanitize(username);
+
+                const filename =
+                    `${safeUser}_${date.replace(/\//g, '-')}_${time.replace(/:/g, '-')}.png`;
+
+                GM_download({
+                    url: URL.createObjectURL(blob),
+                    name: filename,
+                    saveAs: false
+                });
+
+                const rows = getRows();
+                rows.push([
+                    username,
+                    date,
+                    time,
+                    filename,
+                    location.href
+                ]);
+                saveRows(rows);
+            });
+
+        } catch (e) {
+            console.error(e);
+            alert('Screenshot failed');
+        } finally {
+            panel.style.display = 'flex';
+        }
+    }
+
+    /* ---------- excel (csv) ---------- */
+
+    function downloadExcel() {
+        const rows = getRows();
+        if (!rows.length) {
+            alert('No screenshots taken today');
+            return;
+        }
+
+        const username = getUsername();
+        const safeUser = sanitize(username);
+        const today = getTodayKey();
+
+        const header = ['Username', 'Date', 'Time', 'Filename'];
+        const csv =
+            [header, ...rows]
+                .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
+                .join('\n');
+
+        const blob = new Blob([csv], { type: 'text/csv' });
+
+        GM_download({
+            url: URL.createObjectURL(blob),
+            name: `${safeUser}_screenshots_${today}.xlsx.csv`,
+            saveAs: true
+        });
+    }
+
+    /* ---------- UI panel ---------- */
+
+    const panel = document.createElement('div');
+    panel.style.cssText = `
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        display: flex;
+        gap: 8px;
+        padding: 8px;
+        background: #111;
+        border-radius: 10px;
+        z-index: 999999;
+        box-shadow: 0 4px 12px rgba(0,0,0,.35);
+    `;
+
+    function makeBtn(text, title, bg) {
+        const b = document.createElement('button');
+        b.textContent = text;
+        b.title = title;
+        Object.assign(b.style, {
+            padding: '8px 12px',
+            fontSize: '14px',
+            borderRadius: '8px',
+            border: 'none',
+            cursor: 'pointer',
+            background: bg,
+            color: '#fff'
+        });
+        return b;
+    }
+
+    const screenshotBtn = makeBtn('📸', 'Take Screenshot', '#1f6feb');
+    const excelBtn = makeBtn('📥', 'Download Today\'s Excel', '#2da44e');
+
+    screenshotBtn.onclick = takeScreenshot;
+    excelBtn.onclick = downloadExcel;
+
+    panel.appendChild(screenshotBtn);
+    panel.appendChild(excelBtn);
+    document.body.appendChild(panel);
+
+})();
